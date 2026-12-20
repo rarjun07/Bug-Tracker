@@ -5,7 +5,13 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.orm import contains_eager
 
-from app.api.deps import CurrentUser, DbSession, ProjectAdmin, ProjectMemberAccess
+from app.api.deps import (
+    CurrentUser,
+    DbSession,
+    ProjectAdmin,
+    ProjectMemberAccess,
+    ProjectMemberWriteAccess,
+)
 from app.models.comment import IssueComment
 from app.models.issue import Issue
 from app.models.project import Project, ProjectMember
@@ -15,6 +21,8 @@ from app.schemas.issue import (
     IssueCreate,
     IssueRead,
     IssuePriority,
+    IssueStatusCounts,
+    ProjectIssueStatsRead,
     IssueStatus,
     IssueType,
     IssueUpdate,
@@ -84,7 +92,7 @@ def _ensure_issue_editor(project_member: ProjectMember) -> None:
 @router.post("", response_model=IssueRead, status_code=status.HTTP_201_CREATED)
 def create_issue(
     issue_in: IssueCreate,
-    project_member: ProjectMemberAccess,
+    project_member: ProjectMemberWriteAccess,
     current_user: CurrentUser,
     db: DbSession,
 ) -> IssueRead:
@@ -178,6 +186,26 @@ def list_issues(
     return [_issue_read(issue) for issue in issues]
 
 
+@router.get("/stats", response_model=ProjectIssueStatsRead)
+def get_project_issue_stats(
+    project_member: ProjectMemberAccess, db: DbSession
+) -> ProjectIssueStatsRead:
+    """Return project-wide issue totals grouped by the supported statuses."""
+    status_counts = {status.value: 0 for status in IssueStatus}
+    grouped_counts = db.execute(
+        select(Issue.status, func.count(Issue.id))
+        .where(Issue.project_id == project_member.project_id)
+        .group_by(Issue.status)
+    ).all()
+    for issue_status, count in grouped_counts:
+        status_counts[issue_status] = count
+
+    return ProjectIssueStatsRead(
+        total=sum(status_counts.values()),
+        status_counts=IssueStatusCounts(**status_counts),
+    )
+
+
 @router.get("/{issue_id}", response_model=IssueRead)
 def read_issue(
     issue_id: int, project_member: ProjectMemberAccess, db: DbSession
@@ -189,7 +217,7 @@ def read_issue(
 def update_issue(
     issue_id: int,
     issue_update: IssueUpdate,
-    project_member: ProjectMemberAccess,
+    project_member: ProjectMemberWriteAccess,
     db: DbSession,
 ) -> IssueRead:
     _ensure_issue_editor(project_member)
@@ -255,7 +283,7 @@ def list_issue_comments(
 def create_issue_comment(
     issue_id: int,
     comment_in: IssueCommentCreate,
-    project_member: ProjectMemberAccess,
+    project_member: ProjectMemberWriteAccess,
     current_user: CurrentUser,
     db: DbSession,
 ) -> IssueCommentRead:

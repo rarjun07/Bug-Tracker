@@ -1,8 +1,10 @@
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentUser, DbSession, ProjectAdmin, ProjectMemberAccess
+from app.models.issue import Issue
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.project import (
@@ -77,6 +79,7 @@ def read_project(project: ProjectMemberAccess) -> Project:
 def list_project_members(project: ProjectMemberAccess, db: DbSession) -> list[ProjectMemberRead]:
     members = db.scalars(
         select(ProjectMember)
+        .options(selectinload(ProjectMember.user))
         .where(ProjectMember.project_id == project.project_id)
         .order_by(ProjectMember.joined_at, ProjectMember.user_id)
     ).all()
@@ -105,8 +108,11 @@ def add_project_member(
         user_id=user.id,
         role=member_in.role.value,
     )
+    member.user = user
     db.add(member)
     try:
+        db.flush()
+        result = _member_read(member)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -114,8 +120,7 @@ def add_project_member(
             status_code=status.HTTP_409_CONFLICT,
             detail="User is already a member of this project",
         ) from None
-    db.refresh(member)
-    return _member_read(member)
+    return result
 
 
 @router.patch(
@@ -148,9 +153,10 @@ def update_project_member_role(
             )
 
     member.role = role_update.role.value
+    db.flush()
+    result = _member_read(member)
     db.commit()
-    db.refresh(member)
-    return _member_read(member)
+    return result
 
 
 @router.delete("/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -172,5 +178,17 @@ def remove_project_member(user_id: int, project: ProjectAdmin, db: DbSession) ->
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A project must keep at least one admin",
             )
-    db.delete(member)
-    db.commit()
+    try:
+        db.execute(
+            update(Issue)
+            .where(
+                Issue.project_id == project.project_id,
+                Issue.assignee_id == user_id,
+            )
+            .values(assignee_id=None)
+        )
+        db.delete(member)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise

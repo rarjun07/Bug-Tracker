@@ -4,12 +4,12 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.security import get_jwt_secret_key
 from app.db.session import get_db
-from app.models.project import ProjectMember
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
@@ -59,8 +59,10 @@ def get_project_member(
 
 
 def get_project_admin(
+    db: DbSession,
     member: Annotated[ProjectMember, Depends(get_project_member)],
 ) -> ProjectMember:
+    member = _lock_and_reload_project_member(db, member.project_id, member.user_id)
     if member.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -69,6 +71,54 @@ def get_project_admin(
     return member
 
 
+def get_project_member_for_write(
+    project_id: int,
+    db: DbSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ProjectMember:
+    """Lock the project before rechecking membership for issue mutations."""
+    return _lock_and_reload_project_member(db, project_id, current_user.id)
+
+
+def _lock_and_reload_project_member(
+    db: Session, project_id: int, user_id: int
+) -> ProjectMember:
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        locked_project_id = db.scalar(
+            select(Project.id)
+            .where(Project.id == project_id)
+            .with_for_update()
+        )
+    elif dialect == "sqlite":
+        # SQLite ignores SELECT FOR UPDATE. This no-op write obtains SQLite's
+        # database writer lock before membership reads and mutations.
+        locked_project_id = db.scalar(
+            update(Project)
+            .where(Project.id == project_id)
+            .values(id=Project.id)
+            .returning(Project.id)
+        )
+    else:
+        raise RuntimeError(f"Unsupported project-lock database dialect: {dialect}")
+
+    if locked_project_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
+    member = db.scalar(
+        select(ProjectMember)
+        .where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return member
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ProjectMemberAccess = Annotated[ProjectMember, Depends(get_project_member)]
+ProjectMemberWriteAccess = Annotated[ProjectMember, Depends(get_project_member_for_write)]
 ProjectAdmin = Annotated[ProjectMember, Depends(get_project_admin)]

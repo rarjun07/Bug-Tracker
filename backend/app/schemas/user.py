@@ -22,3 +22,7 @@ class UserRead(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class RegistrationResult(BaseModel):
+    detail: str

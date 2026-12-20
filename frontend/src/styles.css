@@ -326,6 +326,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .issue-form { display: grid; gap: 16px; }
 .issue-form .field { font-size: 11px; }
 .issue-form .field input, .issue-form .field textarea, .issue-form .field select { font-size: 11px; }
+.assignee-load-hint { margin: -4px 0 4px; color: #7b849a; font-size: 11px; line-height: 1.45; }
+.assignee-load-hint[role="alert"] { color: #a64852; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
 .modal-notice { margin-bottom: 15px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 9px; border-top: 1px solid #edf0f4; padding-top: 15px; margin-top: 2px; }

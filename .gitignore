@@ -9,3 +9,6 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+
+# Local PostgreSQL test credentials
+.bug-tracker-pg-concurrency.env

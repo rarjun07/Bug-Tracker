@@ -11,6 +11,15 @@ export type IssueType = "bug" | "task" | "feature";
 export type IssueStatus = "todo" | "in_progress" | "done";
 export type IssuePriority = "low" | "medium" | "high" | "urgent";
 
+export type ProjectIssueStats = {
+  total: number;
+  status_counts: {
+    todo: number;
+    in_progress: number;
+    done: number;
+  };
+};
+
 export type Issue = {
   id: number;
   issue_key: string;

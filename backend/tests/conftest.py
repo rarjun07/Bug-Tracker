@@ -36,11 +36,29 @@ def client(monkeypatch: pytest.MonkeyPatch):
             yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.state.test_session_factory = TestingSessionLocal
     try:
         with TestClient(app) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.clear()
+        del app.state.test_session_factory
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
         get_settings.cache_clear()
+
+
+@pytest.fixture
+def db_session(client):
+    with client.app.state.test_session_factory() as db:
+        yield db
+
+
+@pytest.fixture
+def client_for_ip(client):
+    """Create requests with independent socket peer addresses for proxy/rate tests."""
+
+    def create_client(address: str) -> TestClient:
+        return TestClient(app, client=(address, 50000))
+
+    return create_client

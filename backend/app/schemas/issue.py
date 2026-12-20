@@ -76,6 +76,17 @@ class IssueRead(BaseModel):
     updated_at: datetime
 
 
+class IssueStatusCounts(BaseModel):
+    todo: int
+    in_progress: int
+    done: int
+
+
+class ProjectIssueStatsRead(BaseModel):
+    total: int
+    status_counts: IssueStatusCounts
+
+
 class IssueCommentCreate(BaseModel):
     content: str = Field(min_length=1, max_length=5000)
     parent_id: int | None = None

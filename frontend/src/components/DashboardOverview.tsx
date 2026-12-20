@@ -1,12 +1,13 @@
 import { ArrowRight, CircleDashed, Clock3, Flag, Users } from "lucide-react";
 import { Link } from "react-router-dom";
-import type { Issue, IssuePriority, IssueStatus, Project, ProjectMember } from "../types";
+import type { Issue, IssuePriority, IssueStatus, Project, ProjectIssueStats, ProjectMember } from "../types";
 
 type Props = {
   project: Project;
   issues: Issue[];
   members: ProjectMember[];
   totalIssues: number;
+  statusCounts: ProjectIssueStats["status_counts"];
 };
 
 const statusLabels: Record<IssueStatus, string> = {
@@ -22,12 +23,9 @@ const priorityLabels: Record<IssuePriority, string> = {
   urgent: "Urgent",
 };
 
-export default function DashboardOverview({ project, issues, members, totalIssues }: Props) {
+export default function DashboardOverview({ project, issues, members, totalIssues, statusCounts }: Props) {
   const statuses: IssueStatus[] = ["todo", "in_progress", "done"];
   const priorities: IssuePriority[] = ["urgent", "high", "medium", "low"];
-  const statusCounts = Object.fromEntries(
-    statuses.map((status) => [status, issues.filter((issue) => issue.status === status).length]),
-  ) as Record<IssueStatus, number>;
   const priorityCounts = Object.fromEntries(
     priorities.map((priority) => [priority, issues.filter((issue) => issue.priority === priority).length]),
   ) as Record<IssuePriority, number>;
@@ -39,12 +37,12 @@ export default function DashboardOverview({ project, issues, members, totalIssue
       <section className="dashboard-card status-card">
         <div className="dashboard-card-heading">
           <span className="dashboard-heading-icon icon-violet"><CircleDashed size={17} /></span>
-          <div><h2>Issue status</h2><p>{isSample ? `Based on the latest ${issues.length} issues` : "How work is moving across the project"}</p></div>
+          <div><h2>Issue status</h2><p>How work is moving across the project</p></div>
         </div>
         <div className="status-breakdown">
           {statuses.map((status) => {
             const count = statusCounts[status];
-            const percent = issues.length ? Math.round((count / issues.length) * 100) : 0;
+            const percent = totalIssues ? Math.round((count / totalIssues) * 100) : 0;
             return (
               <div className="status-breakdown-row" key={status}>
                 <div className="status-breakdown-label"><span className={`status-dot status-dot-${status}`} />{statusLabels[status]}<strong>{count}</strong></div>
@@ -55,7 +53,7 @@ export default function DashboardOverview({ project, issues, members, totalIssue
             );
           })}
         </div>
-        <div className="dashboard-card-foot"><span>{isSample ? `Showing ${issues.length} of ${totalIssues} issues` : `${totalIssues} issue${totalIssues === 1 ? "" : "s"} total`}</span><Link to="/issues">View issue list <ArrowRight size={13} /></Link></div>
+        <div className="dashboard-card-foot"><span>{`${totalIssues} issue${totalIssues === 1 ? "" : "s"} total`}</span><Link to="/issues">View issue list <ArrowRight size={13} /></Link></div>
       </section>
 
       <section className="dashboard-card priority-card">
@@ -67,7 +65,7 @@ export default function DashboardOverview({ project, issues, members, totalIssue
           {priorities.map((priority) => (
             <div className="priority-breakdown-row" key={priority}>
               <span className={`priority-label priority-${priority}`}><i />{priorityLabels[priority]}</span>
-              <span className="priority-track"><span className={`priority-bar priority-bar-${priority}`} style={{ width: `${priorityCounts[priority] ? Math.max(5, (priorityCounts[priority] / issues.length) * 100) : 0}%` }} /></span>
+            <span className="priority-track"><span className={`priority-bar priority-bar-${priority}`} style={{ width: `${issues.length ? (priorityCounts[priority] / issues.length) * 100 : 0}%` }} /></span>
               <strong>{priorityCounts[priority]}</strong>
             </div>
           ))}

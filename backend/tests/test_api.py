@@ -1,4 +1,8 @@
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import Session
+
+from app.models.issue import Issue
 
 
 def register_user(client: TestClient, username: str, email: str) -> dict:
@@ -6,8 +10,9 @@ def register_user(client: TestClient, username: str, email: str) -> dict:
         "/auth/register",
         json={"username": username, "email": email, "password": "secure-password-123"},
     )
-    assert response.status_code == 201, response.text
-    return response.json()
+    assert response.status_code == 202, response.text
+    token = login(client, username)
+    return client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).json()
 
 
 def login(client: TestClient, identity: str) -> str:
@@ -212,6 +217,149 @@ def test_issue_search_filters_and_pagination(client: TestClient) -> None:
     )
     assert paged.headers["x-total-count"] == "2"
     assert [item["id"] for item in paged.json()] == [password_issue["id"]]
+
+
+def test_project_issue_stats_empty_and_authorized_read_access(client: TestClient) -> None:
+    register_user(client, "owner", "owner@example.com")
+    register_user(client, "viewer", "viewer@example.com")
+    register_user(client, "outsider", "outsider@example.com")
+    owner_headers = {"Authorization": f"Bearer {login(client, 'owner')}"}
+    viewer_headers = {"Authorization": f"Bearer {login(client, 'viewer')}"}
+    outsider_headers = {"Authorization": f"Bearer {login(client, 'outsider')}"}
+
+    project = client.post(
+        "/projects", json={"name": "Metrics", "key": "METR"}, headers=owner_headers
+    ).json()
+    project_id = project["id"]
+    added_viewer = client.post(
+        f"/projects/{project_id}/members",
+        json={"identity": "viewer", "role": "viewer"},
+        headers=owner_headers,
+    )
+    assert added_viewer.status_code == 201
+
+    empty = client.get(f"/projects/{project_id}/issues/stats", headers=owner_headers)
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "total": 0,
+        "status_counts": {"todo": 0, "in_progress": 0, "done": 0},
+    }
+    assert client.get(
+        f"/projects/{project_id}/issues/stats", headers=viewer_headers
+    ).status_code == 200
+    assert client.get(
+        f"/projects/{project_id}/issues/stats", headers=outsider_headers
+    ).status_code == 404
+
+
+def test_project_issue_stats_cover_all_issues_and_are_project_scoped(
+    client: TestClient, db_session
+) -> None:
+    owner = register_user(client, "owner", "owner@example.com")
+    register_user(client, "viewer", "viewer@example.com")
+    register_user(client, "outsider", "outsider@example.com")
+    owner_headers = {"Authorization": f"Bearer {login(client, 'owner')}"}
+    viewer_headers = {"Authorization": f"Bearer {login(client, 'viewer')}"}
+    outsider_headers = {"Authorization": f"Bearer {login(client, 'outsider')}"}
+
+    project_a = client.post(
+        "/projects", json={"name": "First", "key": "FIRST"}, headers=owner_headers
+    ).json()
+    project_b = client.post(
+        "/projects", json={"name": "Second", "key": "SECOND"}, headers=owner_headers
+    ).json()
+    client.post(
+        f"/projects/{project_a['id']}/members",
+        json={"identity": "viewer", "role": "viewer"},
+        headers=owner_headers,
+    )
+
+    statuses = ["todo", "in_progress", "done"]
+    db_session.add_all(
+        [
+            Issue(
+                project_id=project_a["id"],
+                issue_number=number,
+                title=f"Issue {number}",
+                issue_type="bug",
+                status=statuses[(number - 1) % len(statuses)],
+                priority="medium",
+                reporter_id=owner["id"],
+            )
+            for number in range(1, 102)
+        ]
+        + [
+            Issue(
+                project_id=project_b["id"],
+                issue_number=1,
+                title="Other project issue",
+                issue_type="bug",
+                status="done",
+                priority="medium",
+                reporter_id=owner["id"],
+            )
+        ]
+    )
+    db_session.commit()
+
+    stats = client.get(
+        f"/projects/{project_a['id']}/issues/stats", headers=viewer_headers
+    )
+    assert stats.status_code == 200
+    assert stats.json() == {
+        "total": 101,
+        "status_counts": {"todo": 34, "in_progress": 34, "done": 33},
+    }
+    issue_list = client.get(
+        f"/projects/{project_a['id']}/issues?limit=100", headers=owner_headers
+    )
+    assert len(issue_list.json()) == 100
+    assert issue_list.headers["x-total-count"] == str(stats.json()["total"])
+
+    other_project_stats = client.get(
+        f"/projects/{project_b['id']}/issues/stats", headers=owner_headers
+    )
+    assert other_project_stats.json() == {
+        "total": 1,
+        "status_counts": {"todo": 0, "in_progress": 0, "done": 1},
+    }
+    assert client.get(
+        f"/projects/{project_a['id']}/issues/stats", headers=outsider_headers
+    ).status_code == 404
+
+
+def test_project_members_load_users_with_bounded_relationship_queries(client: TestClient) -> None:
+    register_user(client, "owner", "owner@example.com")
+    for index in range(3):
+        register_user(client, f"member{index}", f"member{index}@example.com")
+    owner_headers = {"Authorization": f"Bearer {login(client, 'owner')}"}
+    project = client.post(
+        "/projects", json={"name": "Team", "key": "TEAM"}, headers=owner_headers
+    ).json()
+    for index in range(3):
+        response = client.post(
+            f"/projects/{project['id']}/members",
+            json={"identity": f"member{index}", "role": "developer"},
+            headers=owner_headers,
+        )
+        assert response.status_code == 201
+
+    relationship_loads = 0
+
+    def count_relationship_loads(execute_state) -> None:
+        nonlocal relationship_loads
+        if execute_state.is_relationship_load:
+            relationship_loads += 1
+
+    event.listen(Session, "do_orm_execute", count_relationship_loads)
+    try:
+        response = client.get(f"/projects/{project['id']}/members", headers=owner_headers)
+    finally:
+        event.remove(Session, "do_orm_execute", count_relationship_loads)
+
+    assert response.status_code == 200
+    assert len(response.json()) == 4
+    assert relationship_loads <= 1
 
 
 def test_viewers_can_read_but_cannot_modify_issues_or_comments(client: TestClient) -> None:

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   Bug,
@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import api, { apiErrorMessage } from "../api";
-import type { Issue, Project, ProjectMember } from "../types";
+import type { Issue, Project, ProjectIssueStats, ProjectMember } from "../types";
 import DashboardOverview from "./DashboardOverview";
 import IssueForm from "./IssueForm";
 import IssueEditForm from "./IssueEditForm";
@@ -26,17 +26,44 @@ import KanbanBoard from "./KanbanBoard";
 import IssueDiscussion from "./IssueDiscussion";
 
 const ISSUE_PAGE_SIZE = 25;
+type MembersLoadStatus = "loading" | "loaded" | "error";
+type MembersState = {
+  projectId: number | null;
+  status: MembersLoadStatus;
+  members: ProjectMember[];
+  error: string;
+};
+type IssueDataState = {
+  projectId: number | null;
+  requestId: number;
+  status: "idle" | "loading" | "loaded" | "error";
+  issues: Issue[];
+  totalIssues: number;
+  stats: ProjectIssueStats | null;
+  error: string;
+};
 type Props = { view: "dashboard" | "issues" | "kanban"; onLogout: () => void };
 
 export default function IssueBoard({ view, onLogout }: Props) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<number | null>(() => Number(localStorage.getItem("active_project_id")) || null);
-  const [issues, setIssues] = useState<Issue[]>([]);
-  const [totalIssues, setTotalIssues] = useState(0);
-  const [members, setMembers] = useState<ProjectMember[]>([]);
+  const [issueData, setIssueData] = useState<IssueDataState>({
+    projectId: null,
+    requestId: 0,
+    status: "idle",
+    issues: [],
+    totalIssues: 0,
+    stats: null,
+    error: "",
+  });
+  const [membersState, setMembersState] = useState<MembersState>({
+    projectId: null,
+    status: "loading",
+    members: [],
+    error: "",
+  });
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [loadingProjects, setLoadingProjects] = useState(true);
-  const [loadingIssues, setLoadingIssues] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [discussionIssue, setDiscussionIssue] = useState<Issue | null>(null);
   const [editingIssue, setEditingIssue] = useState<Issue | null>(null);
@@ -51,10 +78,51 @@ export default function IssueBoard({ view, onLogout }: Props) {
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
+  const activeProjectIdRef = useRef(projectId);
+  activeProjectIdRef.current = projectId;
+  const memberRequestSequence = useRef(0);
+  const issueRequestSequence = useRef(0);
+  const lastMembersEffectProjectId = useRef<number | null | undefined>(undefined);
   const activeProject = projects.find((project) => project.id === projectId) ?? null;
+  const activeIssueData: IssueDataState = issueData.projectId === projectId
+    ? issueData
+    : { projectId, requestId: issueRequestSequence.current, status: projectId === null ? "idle" : "loading", issues: [], totalIssues: 0, stats: null, error: "" };
+  const issues = activeIssueData.issues;
+  const totalIssues = activeIssueData.stats?.total ?? activeIssueData.totalIssues;
+  const loadingIssues = activeIssueData.status === "loading";
+  const activeMembersState: MembersState = projectId === null
+    ? { projectId: null, status: "loaded", members: [], error: "" }
+    : membersState.projectId === projectId
+      ? membersState
+      : { projectId, status: "loading", members: [], error: "" };
+  const members = activeMembersState.members;
+  const membersStatus = activeMembersState.status;
   const currentMember = members.find((member) => member.user_id === currentUserId);
   const canEditIssues = currentMember?.role === "admin" || currentMember?.role === "developer";
   const canDeleteIssues = currentMember?.role === "admin";
+
+  const loadProjectMembers = useCallback((requestedProjectId: number) => {
+    if (activeProjectIdRef.current !== requestedProjectId) return;
+    const requestId = ++memberRequestSequence.current;
+    setMembersState({ projectId: requestedProjectId, status: "loading", members: [], error: "" });
+    api.get<ProjectMember[]>(`/projects/${requestedProjectId}/members`)
+      .then(({ data }) => {
+        if (
+          activeProjectIdRef.current !== requestedProjectId ||
+          memberRequestSequence.current !== requestId
+        ) return;
+        setMembersState({ projectId: requestedProjectId, status: "loaded", members: data, error: "" });
+      })
+      .catch((requestError) => {
+        if (
+          activeProjectIdRef.current !== requestedProjectId ||
+          memberRequestSequence.current !== requestId
+        ) return;
+        const message = apiErrorMessage(requestError);
+        setMembersState({ projectId: requestedProjectId, status: "error", members: [], error: message });
+        setError(message);
+      });
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -85,27 +153,25 @@ export default function IssueBoard({ view, onLogout }: Props) {
 
   useEffect(() => {
     if (projectId === null) {
-      setIssues([]);
-      setTotalIssues(0);
-      setMembers([]);
+      if (lastMembersEffectProjectId.current === null) return;
+      lastMembersEffectProjectId.current = null;
+      memberRequestSequence.current += 1;
+      setMembersState({ projectId: null, status: "loaded", members: [], error: "" });
+      return;
+    }
+    if (lastMembersEffectProjectId.current === projectId) return;
+    lastMembersEffectProjectId.current = projectId;
+    loadProjectMembers(projectId);
+  }, [projectId, loadProjectMembers]);
+
+  useEffect(() => {
+    if (projectId === null) {
+      issueRequestSequence.current += 1;
+      setIssueData({ projectId: null, requestId: issueRequestSequence.current, status: "idle", issues: [], totalIssues: 0, stats: null, error: "" });
       return;
     }
     let alive = true;
-    setMembers([]);
-    api.get<ProjectMember[]>(`/projects/${projectId}/members`)
-      .then(({ data }) => {
-        if (!alive) return;
-        setMembers(data);
-      })
-      .catch((requestError) => {
-        if (alive) setError(apiErrorMessage(requestError));
-      });
-    return () => { alive = false; };
-  }, [projectId]);
-
-  useEffect(() => {
-    if (projectId === null) return;
-    let alive = true;
+    const requestId = ++issueRequestSequence.current;
     const params: Record<string, string | number | boolean> = {
       limit: view === "kanban" || view === "dashboard" ? 100 : ISSUE_PAGE_SIZE,
       offset: view === "kanban" ? 0 : offset,
@@ -119,26 +185,46 @@ export default function IssueBoard({ view, onLogout }: Props) {
       if (assigneeFilter === "unassigned") params.unassigned = true;
       else if (assigneeFilter) params.assignee_id = Number(assigneeFilter);
     }
-    setLoadingIssues(true);
+    setIssueData({ projectId, requestId, status: "loading", issues: [], totalIssues: 0, stats: null, error: "" });
     setError("");
     const timer = window.setTimeout(() => {
-      api.get<Issue[]>(`/projects/${projectId}/issues`, { params })
-        .then(({ data, headers }) => {
-          if (!alive) return;
-          setIssues(data);
-          setTotalIssues(Number(headers["x-total-count"] ?? data.length));
+      const issuesRequest = api.get<Issue[]>(`/projects/${projectId}/issues`, { params });
+      const statsRequest = view === "dashboard"
+        ? api.get<ProjectIssueStats>(`/projects/${projectId}/issues/stats`)
+        : Promise.resolve(null);
+      Promise.all([issuesRequest, statsRequest])
+        .then(([{ data, headers }, statsResponse]) => {
+          if (!alive || activeProjectIdRef.current !== projectId || issueRequestSequence.current !== requestId) return;
+          if (view === "dashboard" && !statsResponse?.data) {
+            throw new Error("Dashboard statistics could not be loaded. Please try again.");
+          }
+          setIssueData({
+            projectId,
+            requestId,
+            status: "loaded",
+            issues: data,
+            totalIssues: Number(headers["x-total-count"] ?? data.length),
+            stats: statsResponse?.data ?? null,
+            error: "",
+          });
         })
         .catch((requestError) => {
-          if (alive) setError(apiErrorMessage(requestError));
+          if (!alive || activeProjectIdRef.current !== projectId || issueRequestSequence.current !== requestId) return;
+          const message = apiErrorMessage(requestError);
+          setIssueData({ projectId, requestId, status: "error", issues: [], totalIssues: 0, stats: null, error: message });
+          if (view !== "dashboard") setError(message);
         })
-        .finally(() => alive && setLoadingIssues(false));
     }, search.trim() && view !== "dashboard" ? 300 : 0);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [projectId, view, search, statusFilter, typeFilter, priorityFilter, assigneeFilter, sort, offset, refreshKey]);
 
-  const inProgressCount = issues.filter((issue) => issue.status === "in_progress").length;
-  const doneCount = issues.filter((issue) => issue.status === "done").length;
+  const statusCounts = activeIssueData.stats?.status_counts;
   const hasActiveFilters = Boolean(search.trim() || statusFilter || typeFilter || priorityFilter || assigneeFilter || sort !== "newest");
+
+  function retryIssueLoad() {
+    setError("");
+    setRefreshKey((key) => key + 1);
+  }
 
   function logout() {
     localStorage.removeItem("access_token");
@@ -147,7 +233,7 @@ export default function IssueBoard({ view, onLogout }: Props) {
   }
 
   function addIssue(issue: Issue) {
-    setIssues((existing) => [issue, ...existing]);
+    setIssueData((existing) => ({ ...existing, issues: [issue, ...existing.issues] }));
     setOffset(0);
     setRefreshKey((key) => key + 1);
     setShowForm(false);
@@ -157,18 +243,18 @@ export default function IssueBoard({ view, onLogout }: Props) {
     if (!canEditIssues) return;
     const previous = issues.find((issue) => issue.id === issueId);
     if (!previous || previous.status === status) return;
-    setIssues((existing) => existing.map((issue) => issue.id === issueId ? { ...issue, status } : issue));
+    setIssueData((existing) => ({ ...existing, issues: existing.issues.map((issue) => issue.id === issueId ? { ...issue, status } : issue) }));
     try {
       await api.patch(`/projects/${previous.project_id}/issues/${issueId}`, { status });
       setRefreshKey((key) => key + 1);
     } catch (requestError) {
-      setIssues((existing) => existing.map((issue) => issue.id === issueId && issue.status === status ? { ...issue, status: previous.status } : issue));
+      setIssueData((existing) => ({ ...existing, issues: existing.issues.map((issue) => issue.id === issueId && issue.status === status ? { ...issue, status: previous.status } : issue) }));
       throw requestError;
     }
   }
 
   function updateIssue(issue: Issue) {
-    setIssues((existing) => existing.map((item) => item.id === issue.id ? issue : item));
+    setIssueData((existing) => ({ ...existing, issues: existing.issues.map((item) => item.id === issue.id ? issue : item) }));
     setEditingIssue(null);
     setRefreshKey((key) => key + 1);
   }
@@ -178,7 +264,7 @@ export default function IssueBoard({ view, onLogout }: Props) {
     setError("");
     try {
       await api.delete(`/projects/${issue.project_id}/issues/${issue.id}`);
-      setTotalIssues((count) => Math.max(0, count - 1));
+      setIssueData((existing) => ({ ...existing, totalIssues: Math.max(0, existing.totalIssues - 1) }));
       if (issues.length === 1 && offset > 0) setOffset(Math.max(0, offset - ISSUE_PAGE_SIZE));
       else setRefreshKey((key) => key + 1);
     } catch (requestError) {
@@ -201,6 +287,10 @@ export default function IssueBoard({ view, onLogout }: Props) {
             <span className="workspace-label">WORKSPACE</span>
             <select aria-label="Choose project" value={projectId ?? ""} onChange={(event) => {
               const selectedId = Number(event.target.value) || null;
+              if (selectedId !== projectId) {
+                setEditingIssue(null);
+                setDiscussionIssue(null);
+              }
               setProjectId(selectedId);
               setOffset(0);
               if (selectedId === null) localStorage.removeItem("active_project_id");
@@ -244,10 +334,10 @@ export default function IssueBoard({ view, onLogout }: Props) {
             {canEditIssues && <button className="button button-primary create-button" disabled={!activeProject} onClick={() => setShowForm(true)}><CirclePlus size={17} /> New issue</button>}
           </div>
 
-          {view === "dashboard" && <div className="summary-grid">
-            <div className="summary-card"><span className="summary-icon summary-icon-blue"><ClipboardList size={17} /></span><div><span>Total issues</span><strong>{issues.length}</strong></div><span className="summary-caption">in this project</span></div>
-            <div className="summary-card"><span className="summary-icon summary-icon-amber"><CircleDashed size={17} /></span><div><span>In progress</span><strong>{inProgressCount}</strong></div><span className="summary-caption">currently active</span></div>
-            <div className="summary-card"><span className="summary-icon summary-icon-green"><CheckCircle2 size={17} /></span><div><span>Completed</span><strong>{doneCount}</strong></div><span className="summary-caption">across the team</span></div>
+          {view === "dashboard" && activeIssueData.status === "loaded" && <div className="summary-grid">
+            <div className="summary-card"><span className="summary-icon summary-icon-blue"><ClipboardList size={17} /></span><div><span>Total issues</span><strong>{totalIssues}</strong></div><span className="summary-caption">in this project</span></div>
+            <div className="summary-card"><span className="summary-icon summary-icon-amber"><CircleDashed size={17} /></span><div><span>In progress</span><strong>{statusCounts?.in_progress ?? 0}</strong></div><span className="summary-caption">currently active</span></div>
+            <div className="summary-card"><span className="summary-icon summary-icon-green"><CheckCircle2 size={17} /></span><div><span>Completed</span><strong>{statusCounts?.done ?? 0}</strong></div><span className="summary-caption">across the team</span></div>
           </div>}
 
           {error && <div className="notice notice-error page-notice"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={16} /></button></div>}
@@ -272,12 +362,14 @@ export default function IssueBoard({ view, onLogout }: Props) {
             {hasActiveFilters && <button className="clear-filters" onClick={() => { setSearch(""); setStatusFilter(""); setTypeFilter(""); setPriorityFilter(""); setAssigneeFilter(""); setSort("newest"); setOffset(0); }}>Clear</button>}
           </div>}
 
-          {view === "dashboard" && activeProject && !loadingProjects && !loadingIssues ? (
-            <DashboardOverview project={activeProject} issues={issues} members={members} totalIssues={totalIssues} />
+          {view === "dashboard" && activeProject && !loadingProjects && activeIssueData.status === "loaded" && activeIssueData.stats ? (
+            <DashboardOverview project={activeProject} issues={issues} members={members} totalIssues={totalIssues} statusCounts={activeIssueData.stats.status_counts} />
           ) : view === "dashboard" && loadingProjects ? (
             <section className="issues-panel"><div className="loading-state"><span className="loading-spinner" />Loading your dashboard…</div></section>
           ) : view === "dashboard" && !projects.length ? (
             <section className="issues-panel"><div className="empty-state"><span className="empty-icon"><FolderKanban size={22} /></span><h3>Create your first project</h3><p>Projects organize issues and teams. Create one from the API docs, then come back here.</p><a className="button button-secondary" href={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/docs`} target="_blank" rel="noreferrer">Open API docs</a></div></section>
+          ) : view === "dashboard" && activeProject && activeIssueData.status === "error" ? (
+            <section className="issues-panel"><div className="empty-state"><span className="empty-icon"><FolderKanban size={22} /></span><h3>Dashboard could not be loaded</h3><p>{activeIssueData.error}</p><button className="button button-secondary" onClick={retryIssueLoad}>Retry</button></div></section>
           ) : view === "dashboard" ? (
             <section className="issues-panel"><div className="loading-state"><span className="loading-spinner" />Loading project details…</div></section>
           ) : view === "kanban" ? (
@@ -292,6 +384,8 @@ export default function IssueBoard({ view, onLogout }: Props) {
 
             {loadingProjects || loadingIssues ? (
               <div className="loading-state"><span className="loading-spinner" />Loading your issues…</div>
+            ) : activeIssueData.status === "error" ? (
+              <div className="empty-state"><h3>Issues could not be loaded</h3><p>{activeIssueData.error}</p><button className="button button-secondary" onClick={retryIssueLoad}>Retry</button></div>
             ) : !projects.length ? (
               <div className="empty-state">
                 <span className="empty-icon"><FolderKanban size={22} /></span>
@@ -332,8 +426,8 @@ export default function IssueBoard({ view, onLogout }: Props) {
         </div>
       </main>
 
-      {showForm && activeProject && <IssueForm project={activeProject} members={members} onClose={() => setShowForm(false)} onCreated={addIssue} />}
-      {editingIssue && activeProject && <IssueEditForm issue={editingIssue} project={activeProject} members={members} onClose={() => setEditingIssue(null)} onUpdated={updateIssue} />}
+      {showForm && activeProject && <IssueForm project={activeProject} members={members} membersStatus={membersStatus} membersError={activeMembersState.error} onRefreshMembers={loadProjectMembers} onClose={() => setShowForm(false)} onCreated={addIssue} />}
+      {editingIssue && activeProject && <IssueEditForm issue={editingIssue} project={activeProject} members={members} membersStatus={membersStatus} membersError={activeMembersState.error} onRefreshMembers={loadProjectMembers} onClose={() => setEditingIssue(null)} onUpdated={updateIssue} />}
       {discussionIssue && <IssueDiscussion issue={discussionIssue} canComment={Boolean(canEditIssues)} onClose={() => setDiscussionIssue(null)} />}
     </div>
   );

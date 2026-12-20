@@ -23,7 +23,7 @@ export default function AuthPage({ onAuthenticated }: Props) {
     try {
       if (mode === "register") {
         await api.post("/auth/register", { username, email, password });
-        setMessage("Your account is ready. Sign in to continue.");
+        setMessage("If registration was available for these details, you can now try to sign in.");
         setMode("login");
         setUsername(email);
       } else {

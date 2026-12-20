@@ -1,5 +1,8 @@
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,6 +22,49 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["X-Total-Count"],
 )
+
+
+def apply_security_headers(response: Response, request: Request) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+
+    if request.url.path.startswith("/docs") or request.url.path == "/redoc":
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+            "img-src 'self' data: https://fastapi.tiangolo.com; "
+            "font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; "
+            "connect-src 'self'"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        )
+
+    if get_settings().enable_hsts:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
+
+
+@app.middleware("http")
+async def add_security_headers(
+    request: Request, call_next: RequestResponseEndpoint
+) -> Response:
+    response = await call_next(request)
+    return apply_security_headers(response, request)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_response(request: Request, exc: Exception) -> Response:
+    # Starlette's outer ServerErrorMiddleware still logs and re-raises the
+    # exception; this handler ensures its generated 500 response has our headers.
+    response = JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+    return apply_security_headers(response, request)
+
+
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(issues_router)
